@@ -43,6 +43,19 @@ const OPS = {
       FROM apps a LEFT JOIN versions v ON v.app_id = a.id AND v.is_current ORDER BY a.sort, a.id`, [tz]);
     return { totals, last7, apps: apps.map(a => ({ ...appOut(a), version: a.version_name, size: a.size == null ? null : +a.size, total: a.total, today: a.today, week: a.week })) };
   },
+  // The statistics screen: 7 or 30 days by day, or everything (days=0) by month.
+  async stats(req) {
+    const days = [7, 30].includes(int(req.query.days)) ? int(req.query.days) : 0, tz = TZ();
+    const w = days ? 'WHERE (d.at AT TIME ZONE $1)::date > (now() AT TIME ZONE $1)::date - $2::int' : 'WHERE $1::text IS NOT NULL AND $2::int = 0', p = [tz, days];
+    const list = days ? await series(days, '', []) : await q(`SELECT to_char(m, 'YYYY-MM') AS day, coalesce(c.n, 0)::int AS n
+      FROM generate_series(date_trunc('month', now() AT TIME ZONE $1) - interval '11 months', date_trunc('month', now() AT TIME ZONE $1), interval '1 month') AS m
+      LEFT JOIN (SELECT date_trunc('month', at AT TIME ZONE $1) AS mon, count(*) AS n FROM downloads GROUP BY 1) c ON c.mon = m ORDER BY m`, [tz]);
+    const total = await q(`SELECT count(*)::int AS n FROM downloads d ${w}`, p);
+    return { days, total: total[0].n, series: list,
+      apps: await q(`SELECT a.name, count(*)::int AS n FROM downloads d JOIN apps a ON a.id = d.app_id ${w} GROUP BY a.id, a.name ORDER BY 2 DESC, 1`, p),
+      countries: await q(`SELECT country, count(*)::int AS n FROM downloads d ${w} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 12`, p),
+      devices: await q(`SELECT device, count(*)::int AS n FROM downloads d ${w} GROUP BY 1 ORDER BY 2 DESC, 1`, p) };
+  },
   async app(req) {
     const rows = await q('SELECT * FROM apps WHERE slug = $1', [str(req.query.slug, 40)]);
     if (!rows.length) throw Object.assign(new Error('not found'), { status: 404 });
